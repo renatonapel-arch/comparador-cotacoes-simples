@@ -96,10 +96,23 @@ def coletar_produto_fornecedor(cur) -> list[dict]:
         "SELECT LTRIM(RTRIM(Cod_produto)), Cod_cadastro, LTRIM(RTRIM(Cod_produto_forn)) "
         "FROM tbProdutoFornecedor WITH (NOLOCK) WHERE Cod_produto_forn IS NOT NULL"
     )
-    return [
+    linhas = [
         {"cod_produto": p, "cod_cadastro": int(c), "cod_produto_forn": f}
         for p, c, f in cur.fetchall() if f
     ]
+    # O mesmo codigo do fornecedor ligado a 2+ produtos Napel (743 casos em 26/11/2026) derruba o upsert no servidor
+    # (chave cod_cadastro+cod_produto_forn) e e ambiguo para o casamento: so vai o codigo que aponta para 1 produto.
+    prods = {}
+    for r in linhas:
+        prods.setdefault((r["cod_cadastro"], r["cod_produto_forn"]), set()).add(r["cod_produto"])
+    unicos = {k for k, v in prods.items() if len(v) == 1}
+    logger.info("produto_fornecedor: %d codigos ambiguos (2+ produtos) ficaram de fora", len(prods) - len(unicos))
+    vistos, out = set(), []
+    for r in linhas:
+        k = (r["cod_cadastro"], r["cod_produto_forn"])
+        if k in unicos and k not in vistos:
+            vistos.add(k); out.append(r)
+    return out
 
 
 def coletar_produtos(cur) -> list[dict]:
@@ -157,6 +170,8 @@ def main():
             "coletado: %d compras_historico, %d produto_fornecedor, %d produtos, %d fornecedores, %d fornecedor_produto_ec",
             len(compras_historico), len(produto_fornecedor), len(produtos), len(fornecedores), len(fornecedor_produto_ec),
         )
+        if not compras_historico or not produtos:   # 0 linhas = SIGE nao respondeu/consulta quebrou: falha alto, nunca "sync OK" vazio (nº 7, 26/11/2026)
+            raise RuntimeError("SIGE devolveu 0 compras/produtos: nada enviado, copia anterior preservada")
 
         payload = {
             "source": "sync_comparador_simples.py @ RENATO-PC",
